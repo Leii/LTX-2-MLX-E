@@ -380,9 +380,6 @@ class SimpleVideoDecoder(nn.Module):
         self.compute_dtype = compute_dtype
         self.timestep_conditioning = timestep_conditioning
 
-        if decoder_blocks is None:
-            decoder_blocks = _DEFAULT_DECODER_BLOCKS
-
         # Per-channel statistics for denormalization
         self.mean_of_means = mx.zeros((128,), dtype=mx.float32)
         self.std_of_means = mx.zeros((128,), dtype=mx.float32)
@@ -390,55 +387,72 @@ class SimpleVideoDecoder(nn.Module):
         # Noise injection scale
         self.decode_noise_scale = 0.025
 
-        # Feature channels start at base_channels * 8
-        feature_channels = base_channels * 8
+        # 🔧 HARD-CODED ARCHITECTURE FOR DISTILLED WEIGHTS (1024-channel flow)
+        # Conv in: 128 -> 1024
+        self.conv_in = Conv3dSimple(128, 1024)
 
-        # Conv in: latent_channels -> feature_channels
-        self.conv_in = Conv3dSimple(128, feature_channels)
+        # up_blocks_0: ResBlock ×2 @ 1024ch
+        self.up_blocks_0 = ResBlockGroup(1024, num_blocks=2)
 
-        # Build up_blocks from reversed config (PyTorch reverses decoder_blocks)
-        self.up_blocks = []
-        self.block_types = []  # Track type for forward pass dispatch
+        # up_blocks_1: Upsample 1024->512, stride(2,2,2), residual=True
+        # conv weight [4096, 1024, 3,3,3] = (512*8, 1024, ...)
+        self.up_blocks_1 = DepthToSpaceUpsample3d(
+            1024, stride=(2, 2, 2), residual=True, out_channels_reduction_factor=2
+        )
 
-        for block_name, block_params in reversed(decoder_blocks):
-            block_config = {"num_layers": block_params} if isinstance(block_params, int) else block_params
+        # up_blocks_2: ResBlock ×2 @ 512ch
+        self.up_blocks_2 = ResBlockGroup(512, num_blocks=2)
 
-            if block_name == "res_x":
-                num_layers = block_config["num_layers"]
-                block = ResBlockGroup(feature_channels, num_blocks=num_layers)
-                self.up_blocks.append(block)
-                self.block_types.append("res")
+        # up_blocks_3: Upsample 512->512, stride(2,2,2), residual=True, no channel reduction
+        # conv weight [4096, 512, 3,3,3] = (512*8, 512, ...)
+        self.up_blocks_3 = DepthToSpaceUpsample3d(
+            512, stride=(2, 2, 2), residual=True, out_channels_reduction_factor=1
+        )
 
-            elif block_name in _STRIDE_MAP:
-                stride = _STRIDE_MAP[block_name]
-                multiplier = block_config.get("multiplier", 1)
-                residual = block_config.get("residual", False)
-                block = DepthToSpaceUpsample3d(
-                    in_channels=feature_channels,
-                    stride=stride,
-                    residual=residual,
-                    out_channels_reduction_factor=multiplier,
-                )
-                feature_channels = feature_channels // multiplier
-                self.up_blocks.append(block)
-                self.block_types.append("upsample")
+        # up_blocks_4: ResBlock ×4 @ 512ch
+        self.up_blocks_4 = ResBlockGroup(512, num_blocks=4)
 
-            else:
-                raise ValueError(f"Unknown decoder block: {block_name}")
+        # up_blocks_5: Upsample 512->256, stride(2,1,1), residual=False
+        # conv weight [512, 512, 3,3,3] = (256*2, 512, ...)
+        self.up_blocks_5 = DepthToSpaceUpsample3d(
+            512, stride=(2, 1, 1), residual=False, out_channels_reduction_factor=2
+        )
 
-        # Final output channel count (should be base_channels after all reductions)
-        self.final_channels = feature_channels
+        # up_blocks_6: ResBlock ×6 @ 256ch
+        self.up_blocks_6 = ResBlockGroup(256, num_blocks=6)
 
-        # Conv out: final_channels -> 48 (3 * patch_size^2 for unpatchify)
-        self.conv_out = Conv3dSimple(feature_channels, 48)
+        # up_blocks_7: Upsample 256->128, stride(1,2,2), residual=False
+        # conv weight [512, 256, 3,3,3] = (128*4, 256, ...)
+        self.up_blocks_7 = DepthToSpaceUpsample3d(
+            256, stride=(1, 2, 2), residual=False, out_channels_reduction_factor=2
+        )
+
+        # up_blocks_8: ResBlock ×4 @ 128ch
+        self.up_blocks_8 = ResBlockGroup(128, num_blocks=4)
+
+        # Build unified list for forward pass (order: latent → output)
+        self.up_blocks = [
+            self.up_blocks_0, self.up_blocks_1, self.up_blocks_2, self.up_blocks_3,
+            self.up_blocks_4, self.up_blocks_5, self.up_blocks_6, self.up_blocks_7, self.up_blocks_8
+        ]
+        self.block_types = [
+            "res", "upsample", "res", "upsample", "res",
+            "upsample", "res", "upsample", "res"
+        ]
+
+        # Final output channel count
+        self.final_channels = 128
+
+        # Conv out: 128 -> 48 (unpatchify: 3 * 4*4)
+        self.conv_out = Conv3dSimple(128, 48)
 
         # Scale/shift for final norm
-        self.last_scale_shift_table = mx.zeros((2, feature_channels), dtype=mx.float32)
+        self.last_scale_shift_table = mx.zeros((2, self.final_channels), dtype=mx.float32)
 
-        # Timestep conditioning (only for V2.0-style decoders)
+        # Timestep conditioning
         if timestep_conditioning:
             self.timestep_scale_multiplier = mx.array(1000.0)
-            self.last_time_embedder = None  # Created during weight loading
+            self.last_time_embedder = None
         else:
             self.timestep_scale_multiplier = None
             self.last_time_embedder = None
@@ -697,7 +711,8 @@ def decode_latent(
         latent = latent[None]
 
     # Decode with timestep conditioning
-    video = decoder(latent, timestep=timestep)
+    # video = decoder(latent, timestep=timestep)
+    video = decoder(latent, timestep=0.0)
 
     # Convert to uint8: output is in [-1, 1] (matching PyTorch)
     video = mx.clip((video + 1) / 2, 0, 1) * 255

@@ -47,6 +47,8 @@ from LTX_2_MLX.model.video_vae.simple_decoder import (
 )
 from LTX_2_MLX.core_utils import to_velocity
 
+from LTX_2_MLX.model.text_encoder.gemma_api import encode_with_gemma_api
+
 
 def batched_cfg_forward(
     model,
@@ -990,6 +992,7 @@ def generate_video(
     # IC-LoRA and Keyframe Interpolation
     keyframes: list = None,
     ic_lora_weights: str = None,
+    use_api: bool = False,
 ):
     """Generate video from text prompt."""
 
@@ -1075,6 +1078,17 @@ def generate_video(
         if use_av_encoder:
             print("  WARNING: Pre-computed embeddings don't include audio encoding. Audio quality may be degraded.")
             text_audio_encoding = text_encoding  # Fallback: use video encoding for audio
+    elif use_api:  # 更简洁的参数名
+        api_key = os.environ.get("LTX_API_KEY")
+        if not api_key:
+            raise ValueError("Set LTX_API_KEY or use --api-key")
+    
+        text_encoding, text_mask = encode_with_gemma_api(
+            prompt=prompt,
+            api_key=api_key,
+            model_id="ltx-video-2-19b-distilled",
+        )
+
     elif use_gemma:
         # Check if Gemma weights exist
         if not os.path.exists(gemma_path):
@@ -1116,7 +1130,36 @@ def generate_video(
 
     # Create null encoding for CFG (unconditional)
     # For proper CFG, encode empty string through text encoder (not zeros)
-    if use_gemma and gemma_path and os.path.exists(gemma_path):
+    if use_api:
+        # Use API for empty string encoding as well
+        print("  Encoding empty prompt via API for CFG unconditional...")
+        api_key = os.environ.get("LTX_API_KEY")
+        if not api_key:
+            raise ValueError("LTX_API_KEY environment variable required for API mode")
+        if use_av_encoder:
+            # For AV models, API only returns video embedding, so we use it for both
+            null_encoding, null_mask = encode_with_gemma_api(
+                prompt=" ",
+                api_key=api_key,
+                model_id="ltx-video-2-19b-distilled",
+            )
+            null_audio_encoding = null_encoding  # Fallback
+        else:
+            null_encoding, null_mask = encode_with_gemma_api(
+                prompt=" ",
+                api_key=api_key,
+                model_id="ltx-video-2-19b-distilled",
+            )
+        if null_encoding is None:
+            print("  WARNING: Failed to encode empty prompt via API, using zeros fallback")
+            null_encoding, null_mask = create_null_text_encoding(
+                batch_size=1,
+                max_tokens=text_encoding.shape[1],
+                embed_dim=text_encoding.shape[2],
+            )
+            if use_av_encoder:
+                null_audio_encoding = null_encoding
+    elif use_gemma and gemma_path and os.path.exists(gemma_path):
         print("  Encoding empty prompt for CFG unconditional...")
         if use_av_encoder:
             # Use AudioVideo encoder for null encoding too
@@ -2622,6 +2665,18 @@ def main():
              "Values 5-10 improve text conditioning for semantic content generation. "
              "Default 1.0 preserves original behavior."
     )
+    parser.add_argument(
+        "--use-api",
+        action="store_true",
+        help="Use LTX API for text encoding (no local Gemma needed)"
+    )
+
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="LTX API key (or set LTX_API_KEY env var)"
+    )
 
     args = parser.parse_args()
 
@@ -2706,6 +2761,7 @@ def main():
         # IC-LoRA and Keyframe Interpolation
         keyframes=args.keyframe,
         ic_lora_weights=args.ic_lora_weights,
+        use_api=args.use_api,
     )
 
 

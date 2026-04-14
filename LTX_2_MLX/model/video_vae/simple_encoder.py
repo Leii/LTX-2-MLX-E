@@ -295,13 +295,20 @@ class SimpleVideoEncoder(nn.Module):
         self.down_blocks_2 = EncoderResBlockGroup(256, num_blocks=6)
         self.down_blocks_3 = SpaceToDepthDownsample3d(256, 512, stride=(2, 1, 1))  # compress_time_res
         self.down_blocks_4 = EncoderResBlockGroup(512, num_blocks=6)
-        self.down_blocks_5 = SpaceToDepthDownsample3d(512, 1024, stride=(2, 2, 2))  # compress_all_res
-        self.down_blocks_6 = EncoderResBlockGroup(1024, num_blocks=2)
-        self.down_blocks_7 = SpaceToDepthDownsample3d(1024, 2048, stride=(2, 2, 2))  # compress_all_res
-        self.down_blocks_8 = EncoderResBlockGroup(2048, num_blocks=2)
+        # self.down_blocks_5 = SpaceToDepthDownsample3d(512, 1024, stride=(2, 2, 2))  # compress_all_res
+        # self.down_blocks_6 = EncoderResBlockGroup(1024, num_blocks=2)
+        # self.down_blocks_7 = SpaceToDepthDownsample3d(1024, 2048, stride=(2, 2, 2))  # compress_all_res
+        # self.down_blocks_8 = EncoderResBlockGroup(2048, num_blocks=2)
 
-        # Conv out: 2048 -> 129 (128 means + 1 uniform logvar)
-        self.conv_out = Conv3dSimple(2048, 129)
+        # # Conv out: 2048 -> 129 (128 means + 1 uniform logvar)
+        # self.conv_out = Conv3dSimple(2048, 129)
+        # ✅ 修改为（匹配实际权重）
+        self.down_blocks_5 = SpaceToDepthDownsample3d(512, 1024, stride=(2, 2, 2))
+        self.down_blocks_6 = EncoderResBlockGroup(1024, num_blocks=2)
+        self.down_blocks_7 = SpaceToDepthDownsample3d(1024, 1024, stride=(2, 2, 2))  # ✅ 保持1024
+        self.down_blocks_8 = EncoderResBlockGroup(1024, num_blocks=2)              # ✅ 改为1024
+        # ...
+        self.conv_out = Conv3dSimple(1024, 129)                                   # ✅ 改为1024
 
     def __call__(
         self,
