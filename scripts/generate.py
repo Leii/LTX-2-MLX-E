@@ -993,6 +993,7 @@ def generate_video(
     keyframes: list = None,
     ic_lora_weights: str = None,
     use_api: bool = False,
+    upscale_scale_factor: float = 0.15,
 ):
     """Generate video from text prompt."""
 
@@ -1661,6 +1662,7 @@ def generate_video(
             num_inference_steps=num_steps,
             cfg_scale=cfg_scale,
             dtype=compute_dtype,
+            upscale_scale_factor=upscale_scale_factor,
         )
 
         # Run pipeline
@@ -2638,6 +2640,12 @@ def main():
         default=None,
         help="Keyframe image in format 'path:frame_index' or 'path:frame_index:strength'. Can be specified multiple times."
     )
+    parser.add_argument(
+        "--upscale-scale-factor",
+        type=float,
+        default=0.15,
+        help="Scale factor for upsampler output in two-stage keyframe interpolation (default: 0.15). Adjust if seeing blocky artifacts."
+    )
     # IC-LoRA arguments
     parser.add_argument(
         "--ic-lora-weights",
@@ -2762,6 +2770,7 @@ def main():
         keyframes=args.keyframe,
         ic_lora_weights=args.ic_lora_weights,
         use_api=args.use_api,
+        upscale_scale_factor=args.upscale_scale_factor,
     )
 
 

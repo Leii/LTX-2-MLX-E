@@ -60,6 +60,7 @@ class KeyframeInterpolationConfig:
     # Two-stage parameters
     use_two_stage: bool = True
     stage_2_steps: int = 3  # Refinement steps
+    upscale_scale_factor: float = 0.15  # Scale factor for upsampler output
 
     # Tiling
     tiling_config: Optional[TilingConfig] = None
@@ -421,6 +422,8 @@ class KeyframeInterpolationPipeline:
         # Reference: PyTorch upsample_video() in ltx_core/model/upsampler/model.py
         latent_unnorm = self.video_encoder.per_channel_statistics.un_normalize(stage_1_latent)
         upscaled_unnorm = self.spatial_upscaler(latent_unnorm)
+        # Apply scaling to match VAE statistics
+        upscaled_unnorm = upscaled_unnorm * config.upscale_scale_factor
         mx.eval(upscaled_unnorm)
         upscaled_latent = self.video_encoder.per_channel_statistics.normalize(upscaled_unnorm)
         mx.eval(upscaled_latent)
